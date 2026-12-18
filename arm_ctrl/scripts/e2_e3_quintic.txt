@@ -1,0 +1,30 @@
+# E2 / E3: quintic 0 -> 90 deg in 1 s with FL tracking, FL without feed-forward, and PD
+mode fl
+start
+quintic 90 1
+wait Holding 6
+sleep 1
+quintic 0 1
+wait Holding 6
+sleep 1
+
+mode flnoff
+quintic 90 1
+wait Holding 6
+sleep 1
+quintic 0 1
+wait Holding 6
+sleep 1
+
+# PD (plain, no model terms) keeps a steady-state error against gravity and
+# gearbox friction, so it may never reach Holding. Each move gets a fixed time
+# instead, with stop/start in between so the next move always runs.
+mode pd
+quintic 90 1
+sleep 2.5
+stop
+start
+quintic 0 1
+sleep 2.5
+stop
+quit

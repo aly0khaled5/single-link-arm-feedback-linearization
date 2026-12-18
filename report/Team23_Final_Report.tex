@@ -1,0 +1,534 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{placeins}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figs/}}
+\newcommand{\degr}{^\circ}
+\newcommand{\Jh}{\hat J}
+\newcommand{\bh}{\hat b}
+\newcommand{\gh}{\hat g}
+\newcommand{\Kh}{\hat K}
+
+\begin{document}
+
+\title{Trajectory Tracking Control of a Single-Link Arm (Actuated Pendulum) Using Feedback Linearization on a Raspberry Pi 4}
+
+\author{\IEEEauthorblockN{Team 23}
+\IEEEauthorblockA{Mechatronics Engineering Department, German University in Cairo, Cairo, Egypt\\
+MCTR903 Advanced Mechatronics Engineering, Winter 2026 -- Final Project Report}}
+
+\maketitle
+
+\begin{abstract}
+This report presents the complete design, simulation and hardware implementation of a trajectory-tracking controller for a single-link arm, an actuated pendulum driven by a GA25-370 DC gear motor. The arm must follow smooth references (quintic rest-to-rest moves, waypoint chains and 0--90$\degr$ sinusoids) from the hanging position. A computed-torque (feedback-linearization) law with acceleration feedforward cancels gravity, viscous damping and Coulomb friction and imposes linear error dynamics with a double pole at $-16$~rad/s; conditional integral action removes slowly varying model errors. The law runs at 200~Hz inside a five-state supervisory automaton (Idle, Homing, Tracking, Holding, Fault) in a multithreaded C program on a Raspberry Pi~4, which also reads the quadrature encoder through the Linux kernel and drives an L298N bridge with hardware PWM; the ESP32 planned in Milestone~2 was removed. The plant parameters were identified on the hardware from open-loop steps ($J=3.16\times10^{-3}$~kg\,m$^2$, $b=0.0202$~N\,m\,s/rad, $K=0.102$~N\,m/V, Coulomb friction $0.20$~N\,m, fit error $1.7\degr$~RMS). A simulation that runs the same C code against a model of the identified plant tracks a 1~s, 90$\degr$ quintic move with a $0.63\degr$ peak error and a 1~Hz sinusoid with $1.9\degr$. On the hardware the same move is tracked with $0.7$--$1.7\degr$ RMS and the arm holds its target to within one encoder count, against 4.7--6.7$\degr$ RMS and a 4--6$\degr$ final error for PD control. The gap between simulation and hardware is explained by gearbox stiction and backlash and by the 0.4$\degr$ encoder resolution.
+\end{abstract}
+
+\begin{IEEEkeywords}
+trajectory tracking, feedback linearization, computed torque, friction compensation, supervisory control, Raspberry Pi, real-time Linux, single-link arm
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction and System Overview}
+%=====================================================================
+The project goal is trajectory tracking of a single-link arm rotating in a vertical plane. Starting from the hanging position, the arm must follow a smooth reference $\theta_d(t)$ that is generated on-line together with its derivatives $\omega_d=\dot\theta_d$ and $\alpha_d=\ddot\theta_d$. Gravity makes the plant nonlinear over the 0--90$\degr$ working range: Milestone~1 showed that a model linearized at the hanging position is valid only for $|\theta|\lesssim 20\degr$, and Milestone~2 therefore designed a computed-torque controller, proved its stability, chose its gains, and verified it by closed-loop simulation with nominal (assumed) parameters \cite{ms2}.
+
+This final report covers the whole system as built. Fig.~\ref{fig:overview} gives an overview. A Raspberry Pi~4 runs every task: it generates the reference, reads the encoder, evaluates the control law at 200~Hz, supervises the run with a state machine, and drives the motor through an L298N H-bridge with hardware PWM. The ESP32 co-processor of the Milestone~2 plan was removed after it became clear that the Pi alone meets the timing: the Linux kernel decodes the quadrature encoder in interrupts, so no counts are lost even when the control program is delayed, and the Pi's hardware PWM replaces the ESP32's PWM peripheral.
+
+The tracking targets set in the proposal and kept in Milestone~2 are a maximum error $|e|\le2\degr$ and an RMS error $\le1\degr$ for the quintic and 0--90$\degr$ sinusoidal references up to 1~Hz, a final hold error $\le2\degr$, and a command that stays below 80\,\% of the available voltage.
+
+The contributions of the final milestone are: (i) identification of the real plant, which turned out to be dominated by gearbox friction rather than gravity; (ii) the extension of the Milestone~2 law with friction compensation and a damping feedforward, with the resulting error dynamics; (iii) the real-time C implementation of the law and the supervisory automaton on the Pi; (iv) a closed-loop simulation that runs the same C code against the identified model; and (v) hardware experiments that compare feedback linearization with and without feedforward and with PD control, sweep the sinusoid frequency, and exercise every state transition. Table~\ref{tab:changes} lists what changed since Milestone~2 and why.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=4pt]},
+  blk/.style={draw, rounded corners=1pt, align=center, minimum height=8mm, text width=19mm, inner sep=2pt, fill=white},
+  ext/.style={blk, fill=gray!10}]
+\node[blk] (fsm) {Supervisory\\automaton};
+\node[blk, right=6mm of fsm] (traj) {Trajectory\\generator};
+\node[blk, right=6mm of traj] (law) {Computed-torque\\law + friction};
+\node[blk, below=7mm of fsm] (dec) {Kernel encoder\\decoder};
+\node[blk, below=7mm of traj] (vel) {Angle and\\velocity};
+\node[blk, below=7mm of law] (pwm) {Hardware PWM\\1 kHz, IN1/IN2};
+\node[draw, dashed, rounded corners=3pt, inner sep=3pt, fit=(fsm)(law)(dec)(pwm)] (pi) {};
+\node[font=\scriptsize\bfseries, anchor=south east] at (pi.north east) {Raspberry Pi 4: C program, 200 Hz};
+\node[ext, above=5mm of fsm.north west, anchor=south west, text width=15mm, minimum height=6mm] (ui) {Laptop (SSH)};
+\node[ext, below=8mm of dec] (enc) {Hall encoder\\900 counts/rev};
+\node[ext, below=8mm of vel] (mot) {GA25-370 motor,\\gearbox and arm};
+\node[ext, below=8mm of pwm] (hb) {L298N\\H-bridge};
+\draw[->] (ui.south -| fsm.north) -- node[right]{commands} (fsm.north);
+\draw[->] (fsm) -- (traj);
+\draw[->] (traj) -- (law);
+\draw[->] (law) -- node[right]{$u$} (pwm);
+\draw[->] (dec) -- node[below]{count} (vel);
+\draw[->] (vel) -- node[above left=-1pt]{$\theta,\omega$} (law);
+\draw[->] (vel) -- (fsm);
+\draw[->] (pwm) -- node[right]{$\pm10$ V max} (hb);
+\draw[->] (hb) -- (mot);
+\draw[->] (mot) -- (enc);
+\draw[->] (enc) -- node[right]{A, B} (dec);
+\end{tikzpicture}
+\caption{System overview. The trajectory generator passes $\theta_d,\omega_d,\alpha_d$ to the control law. Every function runs on the Raspberry Pi; the laptop only sends commands and collects the logs over Wi-Fi.}
+\label{fig:overview}
+\end{figure}
+
+\begin{table}[t]
+\caption{Changes since Milestone 2}
+\label{tab:changes}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.6cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{4.0cm}@{}}
+\toprule
+Item & Milestone 2 & Final system and reason\\
+\midrule
+Processors & Pi 4 + ESP32 (UART) & Pi 4 only; kernel encoder decoding and HW PWM make the ESP32 unnecessary\\
+Control rate & 100 Hz & 200 Hz, possible without the UART link\\
+Encoder & 7680 counts/rev (0.047$\degr$) & 900 counts/rev at the shaft (0.4$\degr$), measured\\
+Voltage limit & $\pm12$ V & $\pm10$ V (about 2 V drop in the L298N)\\
+Parameters & nominal ($J=0.012$, $mgl=0.44$) & identified on the hardware (Table~\ref{tab:params})\\
+Friction & 0.02 N\,m (robustness test) & 0.20 N\,m identified; compensated in the law\\
+Damping term & $\hat b\,\omega$ & $\hat b\,\omega_d$ (avoids the lag of the velocity estimate)\\
+Gains & $\omega_n=12$ rad/s & $\omega_n=16$ rad/s, same loop stiffness on the lighter arm\\
+Over-current fault & current flag & stall detection (no current sensor fitted)\\
+After a fault & arm swings freely & self-locking gearbox holds the arm\\
+Simulation & MATLAB / Simulink & the C program itself with a simulated plant\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{System Model}
+%=====================================================================
+\subsection{Plant}
+The arm is a 3D-printed PLA link (100~mm from the shaft to the centre of a 48~mm end disc) clamped on the output shaft of a GA25-370 12~V, 130~rpm gear motor. With $\theta$ measured from the hanging position and $u$ the motor voltage, the model of Milestone~1 is extended by a Coulomb friction term:
+\begin{equation}
+J\ddot\theta + b\dot\theta + mgl\sin\theta + F_c\,\sigma(\dot\theta) = K u,\qquad |u|\le u_{\max},
+\label{eq:plant}
+\end{equation}
+where $J$ is the inertia of motor, gearbox and arm referred to the output shaft, $b$ the viscous friction including the back-EMF damping $K_tK_e/R$, $mgl$ the gravity-torque amplitude, $F_c$ the Coulomb friction of the gearbox, $\sigma(\omega)=\tanh(\omega/0.05)$ a smooth sign function, and $K$ the voltage-to-torque gain. The armature inductance is neglected: its time constant is a few tenths of a millisecond, far below the 5~ms control period. With $x=[\theta,\ \omega]^T$,
+\begin{equation}
+\dot x=\begin{bmatrix}\omega\\ \frac1J\big(Ku-b\omega-mgl\sin\theta-F_c\sigma(\omega)\big)\end{bmatrix},\qquad y=\theta .
+\label{eq:ss}
+\end{equation}
+The system is input-affine with input vector $g=[0,\ K/J]^T$, and its relative degree from $u$ to $y$ is two everywhere because $K/J\neq0$. This is the property that allows exact input--output linearization over the whole state space and not only near an operating point.
+
+\subsection{Parameter identification}
+The parameters were identified on the hardware from four open-loop voltage steps ($+3$~V and $-3$~V for 0.4~s, $+4$~V and $-4$~V for 0.3~s), each followed by 0.3~s of coasting. $J$, $b$, $K$ and $F_c$ were fitted by nonlinear least squares, simulating (\ref{eq:plant}) with fourth-order Runge--Kutta and minimizing the angle error over all four records. $mgl$ cannot be separated from friction in such records, because the gearbox does not let gravity move the arm (see below), so it was fixed at 0.045~N\,m, the value estimated from the arm geometry. Fig.~\ref{fig:ident} shows the fit and Table~\ref{tab:params} the result.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{ident.pdf}
+\caption{Open-loop identification steps on the hardware (solid) and the identified model (dashed); fit error $1.7\degr$ RMS.}
+\label{fig:ident}
+\end{figure}
+
+\begin{table}[t]
+\caption{Plant parameters}
+\label{tab:params}
+\centering
+\footnotesize
+\begin{tabular}{@{}lccl@{}}
+\toprule
+Parameter & Milestone 2 (nominal) & Identified & Unit\\
+\midrule
+$J$ & 0.012 & $3.16\times10^{-3}$ & kg\,m$^2$\\
+$b$ & 0.020 & 0.0202 & N\,m\,s/rad\\
+$K$ & 0.15 & 0.102 & N\,m/V\\
+$mgl$ & 0.4415 & 0.045 (estimated) & N\,m\\
+$F_c$ & 0 (0.02 in tests) & 0.200 & N\,m\\
+$u_{\max}$ & 12 & 10 & V\\
+Encoder & 7680 & 900 & counts/rev\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The identified plant differs from the nominal one in a way that matters for control. The arm is much lighter than assumed: holding it horizontal needs only $mgl/K=0.44$~V. The gearbox friction, on the other hand, is ten times the largest value tested in Milestone~2: $F_c/K=1.96$~V, and on the bench the arm only starts to move at 2.5--3~V (static friction is higher than the kinetic value the fit sees). Since $F_c>mgl$, gravity cannot back-drive the gearbox: the arm stays wherever the motor stops it, even when the power is cut. The mechanical time constant is $J/b=0.16$~s and the no-load speed at 10~V is about $(10K-F_c)/b\approx 2.6\times10^{3}$~deg/s at the output shaft (the measured speed at 3~V was about 150~deg/s, close to $(3K-F_c)/b=300$~deg/s given the stiction). The plant is therefore a friction-dominated, well-damped servo rather than the lightly damped pendulum of Milestone~1, and friction compensation becomes the most important part of the feedforward.
+
+\subsection{Reference trajectories and feasibility}
+The controller needs $\theta_d$, $\omega_d$ and $\alpha_d$ analytically, so the references are at least twice differentiable. A quintic rest-to-rest segment from $\theta_0$ to $\theta_0+\Delta$ in $T$ seconds is
+\begin{equation}
+\theta_d=\theta_0+\Delta\,(10\tau^3-15\tau^4+6\tau^5),\qquad \tau=\frac{t-t_0}{T}\in[0,1],
+\label{eq:quintic}
+\end{equation}
+with zero velocity and acceleration at both ends; chaining segments gives waypoint trajectories. The sinusoid $\theta_d=\theta_0+A(1-\cos2\pi ft)$ with $A=45\degr$ sweeps 0--90$\degr$ and tests bandwidth. Before a trajectory is accepted the planner samples it every millisecond and requires
+\begin{equation}
+\hat J\max|\alpha_d|+\hat b\max|\omega_d|+\hat g\le 0.8\,\hat K u_{\max}=0.816\ \text{N\,m},
+\label{eq:feas}
+\end{equation}
+where hats denote the model values used by the controller and $\hat g=\widehat{mgl}$. With the identified model, (\ref{eq:feas}) accepts the 45$\degr$ sinusoid up to 2.34~Hz (Milestone~2: 1.95~Hz) and a 90$\degr$ quintic move in 1~s needs only 0.13~N\,m. The friction compensation adds at most 1.96~V on top of the 8~V allowed by (\ref{eq:feas}), so an accepted trajectory never needs more than the 10~V available. A rejected trajectory is never queued, and the command interface prints the reason.
+
+%=====================================================================
+\section{Closed-Loop Control}
+%=====================================================================
+\subsection{Method: computed torque with friction compensation}
+Define the tracking error $e=\theta_d-\theta$. The control law is the computed-torque law of Milestone~2, extended by two terms:
+\begin{align}
+u &= \frac{1}{\hat K}\Big[\hat J v+\hat b\,\omega_d+\hat g\sin\theta\Big]+\frac{\hat F_c}{\hat K}\,d(\omega_d,e), \label{eq:law}\\
+v &= \alpha_d+k_d\dot e+k_pe+k_i\!\int e\,dt. \label{eq:outer}
+\end{align}
+The inner part (\ref{eq:law}) is the inverse dynamics (the linearizing feedback) and the outer part (\ref{eq:outer}) is a PID law on the error with acceleration feedforward $\alpha_d$.
+
+\emph{Damping feedforward.} Milestone~2 used $\hat b\,\omega$ in (\ref{eq:law}). On this motor the back-EMF damping $b/J=6.4$~s$^{-1}$ is large, and the velocity estimate lags the true velocity by 10--20~ms, so $\hat b\,\omega$ left a velocity-dependent error of several degrees in early tests. Using $\hat b\,\omega_d$ instead makes the viscous term a pure feedforward.
+
+\emph{Friction compensation.} The direction function is
+\begin{equation}
+d=\begin{cases}\lambda\,\mathrm{sgn}(e)+(1-\lambda)\tanh(\omega_d/\omega_0) & \text{if (C)},\\
+\tanh(\omega_d/\omega_0) & \text{otherwise},\end{cases}
+\label{eq:fric}
+\end{equation}
+where condition (C) is $|\omega_d|<\omega_1$ and $|e|>e_{db}$, $\omega_0=5\degr$/s, $\omega_1=2\degr$/s and $\lambda=1-|\omega_d|/\omega_1$, so $d=0$ when the arm is at rest within $e_{db}$ of the reference. While the reference moves, the compensation pushes in the direction of the desired motion. When the reference stops and the arm is stuck more than one encoder count away ($e_{db}=1.5$ counts $=0.6\degr$), it pushes in the direction of the error, so the gearbox breaks loose at once instead of after a slow integral wind-up. Within one count it is zero, so the arm settles instead of hunting around the target.
+
+\subsection{Error dynamics and stability}
+With an exact model and no saturation, substituting (\ref{eq:law}) into (\ref{eq:plant}) cancels gravity and Coulomb friction, and the damping feedforward leaves $\hat b(\omega_d-\omega)=\hat b\,\dot e$. Without the integral term ($k_i=0$) the error obeys
+\begin{equation}
+\ddot e+\Big(k_d+\frac{b}{J}\Big)\dot e+k_pe=0 .
+\label{eq:err}
+\end{equation}
+With $k_p=\omega_n^2$, $k_d=2\zeta\omega_n$, the design values $\omega_n=16$~rad/s and $\zeta=0.8$ give $k_p=256$~s$^{-2}$ and $k_d=25.6$~s$^{-1}$. The extra damping $b/J=6.39$~s$^{-1}$ raises the effective damping ratio to $\zeta_{\text{eff}}=(k_d+b/J)/(2\omega_n)=1.00$, so the error poles form a double pole at $s=-16.0$~rad/s and the error decays without overshoot. For a start from rest with error $e_0$ the exact solution is
+\begin{equation}
+e(t)=e_0\,(1+\omega_nt)\,e^{-\omega_nt},\qquad |e(t)|\le|e_0|\ \ \forall t\ge0,
+\label{eq:bound}
+\end{equation}
+and it falls below 5\,\% of $e_0$ after 0.30~s. The system matrix $A_e=\left[\begin{smallmatrix}0&1\\-k_p&-(k_d+b/J)\end{smallmatrix}\right]$ is Hurwitz, so for any $Q=Q^T>0$ the Lyapunov equation $A_e^TP+PA_e=-Q$ has a solution $P=P^T>0$, and $V=z^TPz$ with $z=[e,\dot e]^T$ decreases exponentially. Because the cancellation in (\ref{eq:law}) holds for every $\theta$, the origin of the error dynamics is \emph{globally} exponentially stable while the command is unsaturated, the same conclusion as the Lyapunov proof of Milestone~2 \cite{ms2}, \cite{slotine}, \cite{khalil}. Bounded $\theta_d,\omega_d,\alpha_d$ with $e\to0$ imply bounded states and command, and (\ref{eq:feas}) keeps the command away from saturation.
+
+\subsection{Integral action and anti-windup}
+The robustness analysis of Milestone~2 showed that a model error leaves a residual torque $\eta(t)$ that drives (\ref{eq:err}) and produces an error of about $\eta/k_p$; integral action removes its slowly varying part. With the integral, the characteristic polynomial is $s^3+(k_d+b/J)s^2+k_ps+k_i$, which by the Routh criterion is stable if and only if $(k_d+b/J)k_p>k_i$. With $k_i=4\omega_n^2=1024$~s$^{-3}$ the condition reads $8189>1024$ and the poles are $-22.7$ and $-4.65\pm j4.85$~rad/s. To prevent windup the integrator (i) runs only while $0.6\degr<|e|<10\degr$, so quantization noise inside one encoder count is not integrated, (ii) is frozen while the command is saturated, and (iii) is reset at the start of every trajectory and whenever the motor is disabled.
+
+\subsection{Sampled-data implementation and gain selection}
+The law is evaluated every $T_s=5$~ms and held constant until the next sample. The angle is the encoder count times $2\pi/900$; the velocity is the difference of the angle over two samples, filtered by a first-order filter with a 5~ms time constant. Repeating the sampled-data analysis of Milestone~2 for $T_s=5$~ms and $\zeta=0.8$, the error loop is stable for $\omega_n<250$~rad/s without delay and for $\omega_n<95.5$~rad/s if the command is applied one period late. At $\omega_n=16$ the spectral radius is 0.932 (0.936 with a one-period delay), close to $e^{-\omega_nT_s}=0.923$, so sampling barely changes the continuous design.
+
+The Milestone~2 gain study selected $\omega_n=12$ rad/s for the nominal plant. What resists unmodelled torques is the loop stiffness in volts per radian, $\hat Jk_p/\hat K$, which scales with the inertia. For the nominal plant at $\omega_n=12$ it was 11.5~V/rad; for the identified, four times lighter arm the same $\omega_n$ would give only 4.5~V/rad. $\omega_n=16$ restores 7.9~V/rad while staying six times below the delayed-loop stability limit. A higher value was not used because the coarse encoder makes the velocity estimate jump by $0.70$~rad/s per count, which the $k_d$ term turns into 0.55~V command steps. Table~\ref{tab:gains} summarizes the controller parameters.
+
+\begin{table}[t]
+\caption{Controller parameters (\texttt{arm.conf})}
+\label{tab:gains}
+\centering
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Item & Value\\
+\midrule
+$\omega_n$, $\zeta$ (design), $\zeta_{\text{eff}}$ & 16 rad/s, 0.8, 1.0\\
+$k_p$, $k_d$, $k_i$ & 256 s$^{-2}$, 25.6 s$^{-1}$, 1024 s$^{-3}$\\
+Error poles, FL / FL + I & $-16,-16$ / $-22.7$, $-4.65\pm j4.85$\\
+Friction compensation $\hat F_c/\hat K$ & 1.96 V\\
+Integral window & $0.6\degr<|e|<10\degr$, unsaturated\\
+Control period, PWM & $T_s=5$ ms, 1 kHz\\
+Velocity estimate & 2-sample difference, 5 ms filter\\
+PD baseline & $K_P=20$ V/rad, $K_D=1.2$ V\,s/rad\\
+Comparison law & FL without feedforward: $\alpha_d$ omitted\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discrete states and transitions}
+The control law runs inside a supervisory automaton with five discrete states, evaluated once per control period in the control thread. Fig.~\ref{fig:fsm} shows the states and Table~\ref{tab:trans} the transitions and their guards.
+\begin{itemize}
+\item \textbf{Idle}: motor driver disabled; commands and trajectories are accepted.
+\item \textbf{Homing}: motor still disabled. At the first start of a run the program waits until the hanging arm has been still ($|\omega|<1\degr$/s) for 0.5~s, then sets the encoder zero. Later starts keep the existing zero, because the gearbox holds the arm where it stopped.
+\item \textbf{Tracking}: the trajectory is evaluated and (\ref{eq:law})--(\ref{eq:outer}) are applied.
+\item \textbf{Holding}: the final angle of the last trajectory is regulated with $\omega_d=\alpha_d=0$; a new trajectory starts from here without stopping the motor.
+\item \textbf{Fault}: motor driver disabled and integrator reset; only a reset command leaves this state.
+\end{itemize}
+Six fault conditions are checked in Tracking and Holding: angle beyond $\pm130\degr$; tracking error above $15\degr$; stall, i.e.\ $|u|>6$~V with $|\omega|<2\degr$/s for 0.7~s, which replaces the over-current flag of Milestone~2 because no current sensor is fitted; encoder events lost by the kernel; a missed control deadline (wake-up more than 20~ms late); and a fault injected by the user for testing. A \emph{stop} command returns any state to Idle.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=4pt]}, node distance=9mm and 13mm,
+  st/.style={draw, rounded corners=6pt, minimum width=14mm, minimum height=7mm, fill=#1},
+  lab/.style={font=\tiny, align=center, fill=white, inner sep=1pt}]
+\node[st=gray!15] (idle) {Idle};
+\node[st=yellow!20, right=of idle] (home) {Homing};
+\node[st=blue!12, right=of home] (trk) {Tracking};
+\node[st=green!15, below=13mm of trk] (hold) {Holding};
+\node[st=red!18, below=13mm of idle] (flt) {Fault};
+\draw[->] (idle) -- node[lab, above=1pt]{T1 start} (home);
+\draw[->] (home) -- node[lab, above=1pt]{T2 zeroed\\+ trajectory} (trk);
+\draw[->] (trk.south east) ++(-3mm,0) coordinate (a) -- (a |- hold.north) node[lab, pos=0.5, right=1pt]{T3 done /\\settle time up};
+\draw[->] (hold.north west) ++(3mm,0) coordinate (b) -- (b |- trk.south) node[lab, pos=0.5, left=1pt]{T4 new\\trajectory};
+\draw[->] (trk.south west) -- node[lab, sloped, above=1pt]{T5 fault} (flt.north east);
+\draw[->] (hold.west) -- node[lab, below=1pt]{T5 fault} (flt.east);
+\draw[->] (flt) -- node[lab, left=1pt]{T6 reset} (idle);
+\draw[->] (trk.north) -- ++(0,4mm) -| node[lab, pos=0.25, above=1pt]{T7 stop (any state) / step finished} (idle.north);
+\end{tikzpicture}
+\caption{Supervisory automaton. The motor driver is enabled only in Tracking and Holding.}
+\label{fig:fsm}
+\end{figure}
+
+\begin{table}[t]
+\caption{State transitions}
+\label{tab:trans}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{2.1cm}>{\raggedright\arraybackslash}p{4.8cm}@{}}
+\toprule
+& From $\to$ To & Guard / action\\
+\midrule
+T1 & Idle $\to$ Homing & \emph{start} command\\
+T2 & Homing $\to$ Tracking & encoder zeroed (arm still for 0.5 s) and a trajectory that passed (\ref{eq:feas}) is queued; the move starts from the current angle; integrator reset\\
+T3 & Tracking $\to$ Holding & $t\ge T$ and $|e|<1\degr$ for 0.3 s; or $t\ge T+1$ s (settle time up, residual error reported)\\
+T4 & Holding $\to$ Tracking & a new trajectory is queued; integrator reset\\
+T5 & Tracking/Holding $\to$ Fault & any of the six fault conditions; motor off, queue cleared\\
+T6 & Fault $\to$ Idle & \emph{reset} command\\
+T7 & any $\to$ Idle & \emph{stop} command, or an open-loop identification step has ended\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Real-time software}
+The program is written in C with POSIX threads. A control thread at SCHED\_FIFO priority 80 wakes on absolute deadlines of the monotonic clock every 5~ms and runs measurement, command handling, the automaton, the control law, fault checks and actuation in that order. An encoder thread at priority 85 accumulates the relative events that the kernel \texttt{rotary-encoder} driver reports for every edge of channels A and B ($\times4$ decoding). A logger thread writes a 200~Hz CSV record (time, state, mode, $\theta_d$, $\theta$, $\omega_d$, $\omega$, $\alpha_d$, $u$, $e$, count) and prints the RMS and maximum error after every trajectory; a fourth thread reads commands typed over SSH or from a script file. When started with root rights the program locks its memory and the control and encoder threads get the real-time priorities above; the experiments in this report ran as an ordinary user over SSH, without these privileges, and the worst wake-up lateness was still 0.16~ms with no deadline overruns, far inside the 20~ms deadline fault.
+
+%=====================================================================
+\section{Simulation Results}
+%=====================================================================
+\subsection{Simulation setup}
+The closed loop is simulated by running the \emph{same} C program with the hardware layer replaced by a simulated plant (\texttt{armctl --sim}). The plant (\ref{eq:plant}) with the identified parameters of Table~\ref{tab:params} is integrated by fourth-order Runge--Kutta with a 1~ms step; its angle is quantized to 900 counts/rev, the voltage is saturated at $\pm10$~V and held over each 5~ms period. The controller, trajectory generator, feasibility check, automaton and logger are the code that runs on the Pi, and the same command scripts are used for simulation and hardware, so the two can be compared run for run. Unlike Milestone~2, the simulation includes Coulomb friction (0.2~N\,m) and the coarse encoder, which makes it a much harder test than the nominal case. It does not include static friction above the Coulomb level or gearbox backlash. Three controllers are compared: PD, feedback linearization without the acceleration feedforward (FL no FF), and the full law (FL); the sinusoid and supervisor tests use FL with integral action (FL + I).
+
+\subsection{Quintic move}
+Fig.~\ref{fig:simq} and Table~\ref{tab:quintic} give the 0$\to$90$\to$0$\degr$ quintic moves of 1~s. FL tracks with a $0.63\degr$ peak error (RMS $0.33\degr$) and ends one encoder count ($0.4\degr$) from the target with a peak command of 3.2~V. Without the acceleration feedforward the error is $2.5$ times larger (peak $1.5$--$1.6\degr$): the law only reacts to the acceleration demand after an error has formed. PD lags by up to $8.2\degr$ and stops $4\degr$ and $2.8\degr$ short, because it has nothing to overcome the gearbox friction once the error becomes small: $F_c/K_P=0.098$~rad~$=5.6\degr$ is the dead band that friction creates for this gain. The FL error is much larger than the $0.31\degr$ of Milestone~2 (FL, $\omega_n=8$, nominal plant) because the encoder is 8.5 times coarser and the plant now contains Coulomb friction, but it is within the $2\degr$ and $1\degr$ targets.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{sim_quintic.pdf}
+\caption{Simulation, quintic moves of 1 s up (left) and down (right): angle (top), tracking error with the $\pm2\degr$ band shaded (middle), and command (bottom), for FL, FL without feedforward, and PD.}
+\label{fig:simq}
+\end{figure*}
+
+\subsection{Sinusoidal references}
+Fig.~\ref{fig:sims} sweeps the 0--90$\degr$ sinusoid from 0.25 to 1.5~Hz with FL + I, and Fig.~\ref{fig:freq} (grey) and Table~\ref{tab:sine} give the errors. The RMS error grows from $0.17\degr$ at 0.25~Hz to $1.1\degr$ at 1~Hz and $1.9\degr$ at 1.5~Hz, and the maximum error from $0.4\degr$ to $1.9\degr$ and $3.1\degr$. The error is concentrated at the reversals at the top and bottom of each cycle, where the velocity crosses zero and the friction compensation (\ref{eq:fric}) changes sign. The peak command rises from 2.8~V to 5.1~V and follows the curve predicted by the model plus friction; it stays far below the 8~V planner limit, so the frequency limit is set by friction and sensing, not by the actuator. The 2$\degr$ target is met up to 1~Hz and the 1$\degr$ RMS target up to just below 1~Hz.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{sim_sine.pdf}
+\caption{Simulation, 0--90$\degr$ sinusoids from 0.25 to 1.5 Hz with FL + integral: angle and tracking error. The peak commands are given in Fig.~\ref{fig:freq}.}
+\label{fig:sims}
+\end{figure*}
+
+\subsection{Closed loop with the supervisory automaton}
+Fig.~\ref{fig:simf} runs the supervisor sequence of Milestone~2 with FL + I. A start command moves Idle$\to$Homing; after 0.5~s at rest the encoder is zeroed and the queued waypoint trajectory 0$\to$90$\to$45$\degr$ (1.5~s per segment) starts (T2). It ends with $|e|<1\degr$, and after 0.3~s the state becomes Holding (T3, at 3.81~s). A second trajectory 45$\to$120$\to$60$\degr$ received at 4.62~s returns the state to Tracking without stopping the motor (T4). A fault injected at 6.14~s, with the arm at 119.6$\degr$, disables the motor (T5); because the simulated friction exceeds the gravity torque, the arm stays where it is, as on the hardware. A reset returns the state to Idle (T6, 7.14~s); a new start keeps the encoder zero, and a 2~s quintic brings the arm home. The three tracking segments have RMS errors of $0.19$--$0.22\degr$ and peak errors of $0.40$--$0.50\degr$, with a peak command of 3.0~V.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{sim_fsm.pdf}
+\caption{Simulation of the supervisor sequence: angle with the active state shaded, error, and command. Reference and error are drawn only while the motor is enabled (Tracking, Holding).}
+\label{fig:simf}
+\end{figure}
+
+%=====================================================================
+\section{Experimentation}
+%=====================================================================
+\subsection{Hardware components}
+Table~\ref{tab:hw} lists the components. The arm and the motor bracket were designed parametrically in Python and 3D printed; the arm has a D-bore hub with an M3 set screw and a pocket in the end disc for added weights.
+
+\begin{table}[t]
+\caption{Hardware components}
+\label{tab:hw}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.9cm}>{\raggedright\arraybackslash}p{6.0cm}@{}}
+\toprule
+Component & Description and role\\
+\midrule
+Raspberry Pi 4 & Raspberry Pi OS 13 (kernel 6.18), all computation, HW PWM, encoder decoding; own USB-C supply\\
+GA25-370 motor & 12 V, 130 rpm gear motor with two-channel Hall encoder; 900 counts per output revolution with $\times4$ decoding\\
+L298N driver & dual H-bridge, channel A: ENA (PWM), IN1, IN2; about 2 V drop\\
+12 V supply & motor power to the L298N\\
+Arm & PLA, 100 mm to the centre of a 48 mm disc, 8 mm thick, D-bore hub with M3 set screw\\
+Motor bracket & PLA upright plate and base; holds the motor at the arm's pivot height\\
+Wiring & breadboard ground rail and jumper wires; common ground between Pi, encoder, L298N and supply\\
+Laptop & SSH over Wi-Fi: commands, scripts, log download, analysis (Python)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Setup}
+Fig.~\ref{fig:wiring} shows the wiring. GPIO18 carries the hardware PWM (channel PWM0) to ENA with the ENA jumper removed; GPIO25 and GPIO24 drive IN1 and IN2 and select the direction; the encoder is powered from the Pi's 3.3~V pin, so its open-collector outputs on GPIO17 and GPIO27 need no level shifter. The Pi boot configuration enables the PWM overlay on GPIO18 (audio off, since it shares the PWM block), the \texttt{rotary-encoder} overlay on GPIO17/27 with relative reporting and four steps per period, pull-ups on the encoder pins, and drives the direction pins low from boot, so the motor is off before the program runs. The Pi's ground (pins 6 and 14) is shared with the encoder, the L298N and the supply through the breadboard rail; a missing Pi-to-driver ground was the first fault found during commissioning.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=3.5pt]},
+  box/.style={draw, rounded corners=1pt, align=left, inner sep=3pt, fill=white}]
+\node[box, minimum width=22mm, minimum height=34mm, label={[font=\scriptsize\bfseries]above:Raspberry Pi 4}] (pi) {};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-4mm)$) (p12) {pin 12 GPIO18 PWM};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-8mm)$) (p22) {pin 22 GPIO25};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-12mm)$) (p18) {pin 18 GPIO24};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-17mm)$) (p11) {pin 11 GPIO17};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-21mm)$) (p13) {pin 13 GPIO27};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-25mm)$) (p1) {pin 1 3.3 V};
+\node[anchor=west, font=\tiny] at ($(pi.north west)+(1mm,-29mm)$) (p6) {pin 6 / 14 GND};
+\node[box, right=17mm of pi.north east, anchor=north west, minimum width=17mm, minimum height=17mm, label={[font=\scriptsize\bfseries]above:L298N}] (l) {};
+\node[anchor=west, font=\tiny] at ($(l.north west)+(1mm,-4mm)$) (ena) {ENA};
+\node[anchor=west, font=\tiny] at ($(l.north west)+(1mm,-8mm)$) (in1) {IN1};
+\node[anchor=west, font=\tiny] at ($(l.north west)+(1mm,-12mm)$) (in2) {IN2};
+\node[anchor=east, font=\tiny] at ($(l.north east)+(-1mm,-4mm)$) (o1) {OUT1};
+\node[anchor=east, font=\tiny] at ($(l.north east)+(-1mm,-8mm)$) (o2) {OUT2};
+\node[anchor=east, font=\tiny] at ($(l.north east)+(-1mm,-12.5mm)$) (v12) {+12V/GND};
+\node[box, below=7mm of l, minimum width=17mm, label={[font=\scriptsize\bfseries]below:GA25-370}] (enc) {\tiny encoder A, B\\\tiny VCC, GND\\\tiny motor +/$-$};
+\node[box, right=6mm of l, align=center] (ps) {12 V\\supply};
+\draw[->] (p12.east) -- (ena.west -| pi.east) -- (ena.west);
+\draw[->] (p22.east -| pi.east) -- ++(4mm,0) |- (in1.west);
+\draw[->] (p18.east -| pi.east) -- ++(7mm,0) |- (in2.west);
+\draw[<-] (p11.east -| pi.east) -- ++(9mm,0) |- ($(enc.west)+(0,2.2mm)$);
+\draw[<-] (p13.east -| pi.east) -- ++(11mm,0) |- ($(enc.west)+(0,0.8mm)$);
+\draw[->] (p1.east -| pi.east) -- ++(13mm,0) |- ($(enc.west)+(0,-0.8mm)$);
+\draw (p6.east -| pi.east) -- ++(15mm,0) |- ($(enc.west)+(0,-2.2mm)$);
+\draw[->] (o1.east -| l.east) -- ++(2mm,0) |- ($(enc.east)+(0,-2mm)$);
+\draw[->] (o2.east -| l.east) -- ++(3.5mm,0) |- ($(enc.east)+(0,-2.6mm)$);
+\draw (ps.west) -- (v12.east -| l.east);
+\node[font=\tiny, align=center, below=1mm of pi.south] {common ground rail: Pi, encoder, L298N, supply};
+\end{tikzpicture}
+\caption{Wiring of the experimental setup.}
+\label{fig:wiring}
+\end{figure}
+
+\subsection{Calibration and commissioning}
+The encoder was calibrated by turning the arm by hand: three revolutions gave 2700 counts, i.e.\ 900 counts/rev (0.4$\degr$ per count), with positive counts for the chosen positive direction. A short positive voltage step moved the arm in the negative direction, so the motor polarity is inverted in software. Voltage steps from rest showed that the arm breaks loose at 4.5~V with a 5~kHz PWM but at 2.5--3~V with 1~kHz, because the L298N's slow switching wastes a large part of each short pulse; the PWM frequency was therefore set to 1~kHz. Commissioning also found a failed input on the first L298N board and a broken jumper wire; both were replaced. The model was then identified as described in Section~II-B.
+
+\subsection{Experiments}
+All experiments were run from scripts over SSH with the arm hanging at rest at the start; the scripts and logs are part of the project files. They are the hardware counterparts of the simulations in Section~IV: the identification steps (Section~II-B), the quintic comparison of FL, FL without feedforward and PD, the sinusoid sweep from 0.25 to 1.5~Hz, and the supervisor sequence. In addition, a 10~s hold and a continuous 53~s sequence of 14 trajectories (growing swings up to $\pm90\degr$, a waypoint chain, a 1.2~Hz oscillation and moves to $\pm110\degr$) were run as endurance tests.
+
+\subsection{Results: quintic move}
+Fig.~\ref{fig:hwq} and Table~\ref{tab:quintic} give the hardware response for the same script as Fig.~\ref{fig:simq}. PD is clearly the worst: it lags the reference by up to $9.1\degr$ and stops $6\degr$ and $4\degr$ short, close to the simulation, because nothing overcomes the gearbox friction once the error is small. Both model-based laws track with 0.7--1.7$\degr$ RMS and 1.8--3.1$\degr$ peak error. FL finished both moves on target (0.4$\degr$ and 0$\degr$), while FL without feedforward stopped $1.6\degr$ short on the return move and needed the settle-time transition (T3). On the upward move FL was not better than FL without feedforward: about $3\degr$ below the top the arm stuck in stiction, the error built up to $2.8\degr$, and the arm then crept to the target after 1.2~s. The improvement from the acceleration feedforward that the simulation predicts (a factor of 2.5) is therefore partly hidden on the hardware by friction effects that the model does not contain.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{hw_quintic.pdf}
+\caption{Hardware, quintic moves of 1 s up (left) and down (right), same script as Fig.~\ref{fig:simq}. The PD moves start from where the previous move left the arm.}
+\label{fig:hwq}
+\end{figure*}
+
+\begin{table}[t]
+\caption{Quintic move, 0$\to$90$\degr$ and 90$\to$0$\degr$ in 1 s: simulation and hardware (RMS / max $|e|$ / final $|e|$ in degrees, peak $|u|$ in V)}
+\label{tab:quintic}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+& & \multicolumn{2}{c}{Simulation} & \multicolumn{2}{c}{Hardware}\\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Move & Law & RMS/max/final & $u$ & RMS/max/final & $u$\\
+\midrule
+\multirow{3}{*}{Up} & FL & 0.33/0.63/0.4 & 3.2 & 1.74/2.91/0.4 & 3.6\\
+& FL no FF & 0.86/1.50/0.4 & 3.2 & 1.30/2.77/0.0 & 3.6\\
+& PD & 5.95/8.21/4.0 & 3.5 & 6.68/9.07/6.0 & 4.0\\
+\midrule
+\multirow{3}{*}{Down} & FL & 0.35/0.64/0.4 & 2.6 & 0.72/1.75/0.0 & 3.0\\
+& FL no FF & 0.92/1.61/0.4 & 2.6 & 1.66/3.13/1.6 & 3.1\\
+& PD & 4.58/6.46/2.8 & 2.9 & 4.67/7.00/4.0 & 3.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results: sinusoids}
+Fig.~\ref{fig:hws} shows the sweep on the hardware, Fig.~\ref{fig:freq} compares it with the simulation, and Table~\ref{tab:sine} gives the numbers. All six frequencies were accepted by (\ref{eq:feas}) and tracked without a fault. The RMS error is $0.9\degr$ at 0.25 and 0.5~Hz and rises to $2.6$--$2.9\degr$ at 1--1.5~Hz; the 1.5~Hz case needed only 5.4~V. The error has the same shape as in simulation but is larger at the reversals: above 1~Hz the arm turns back 3--4$\degr$ before the bottom of each cycle, where gearbox backlash and stiction act. The $4.5\degr$ peak at 0.25~Hz is a short stick near the bottom of the slow cycle, after which the arm catches up. Fig.~\ref{fig:overlay} overlays simulation and hardware: the angles agree to within a few degrees and the error patterns have the same phase, which shows that the identified model captures the dynamics and that the remaining difference comes from friction effects outside the model.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{hw_sine.pdf}
+\caption{Hardware, 0--90$\degr$ sinusoids from 0.25 to 1.5 Hz with FL + integral, same script as Fig.~\ref{fig:sims}.}
+\label{fig:hws}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{freq.pdf}
+\caption{Sinusoid sweep, simulation (grey) and hardware (red): RMS and maximum error with the 1$\degr$ and 2$\degr$ targets (top), and peak command with the command predicted by the model plus friction (bottom).}
+\label{fig:freq}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{sim_vs_hw.pdf}
+\caption{Measured (red) versus simulated (grey) response: quintic move with FL (left) and two cycles of the 1 Hz sinusoid with FL + integral (right).}
+\label{fig:overlay}
+\end{figure}
+
+\begin{table}[t]
+\caption{Sinusoid sweep with FL + integral (RMS / max $|e|$ in degrees, peak $|u|$ in V)}
+\label{tab:sine}
+\centering
+\footnotesize
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+& \multicolumn{2}{c}{Simulation} & \multicolumn{2}{c}{Hardware}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$f$ (Hz) & RMS / max & $u$ & RMS / max & $u$\\
+\midrule
+0.25 & 0.17 / 0.40 & 2.8 & 0.95 / 4.47 & 3.2\\
+0.50 & 0.29 / 0.62 & 3.0 & 0.89 / 1.83 & 3.5\\
+0.75 & 0.59 / 1.15 & 3.3 & 1.87 / 3.50 & 3.8\\
+1.00 & 1.10 / 1.91 & 3.7 & 2.56 / 4.58 & 4.1\\
+1.25 & 1.48 / 2.39 & 4.3 & 2.86 / 5.41 & 4.5\\
+1.50 & 1.85 / 3.05 & 5.1 & 2.82 / 4.43 & 5.4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results: supervisor sequence, holding and endurance}
+Fig.~\ref{fig:hwf} shows the supervisor sequence on the hardware. Every transition of Fig.~\ref{fig:fsm} except the stop command occurred as in the simulation and within 0.2~s of the simulated times: Homing$\to$Tracking at 0.51~s, Tracking$\to$Holding at 3.96~s, Holding$\to$Tracking at 4.77~s, the injected fault at 6.28~s with the arm at $118\degr$, reset at 7.29~s, and the return home ending in Holding at 10.25~s. During the fault the motor was off and the gearbox held the arm in place, unlike the free swing predicted for the nominal plant in Milestone~2, which is why no mechanical end stop was needed; the $\pm130\degr$ software limit protects the wiring. The tracking segments had RMS errors of 0.8--1.6$\degr$ and peak errors of 2.2--4.8$\degr$, the largest at the end of the return move where the arm stuck at $4.8\degr$ for about 0.4~s before the friction compensation broke it loose.
+
+In a 10~s hold the error stayed at zero encoder counts with a steady command of 0.15~V; the dead band in the integrator and the friction compensation (\ref{eq:fric}) removed the hunting of up to $\pm1$ count that an earlier version showed. The 53~s endurance sequence finished all 14 trajectories without a fault, with maximum errors of 1.4--4.2$\degr$ per trajectory and a peak command of 4.05~V.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{hw_fsm.pdf}
+\caption{Hardware, supervisor sequence (same script as Fig.~\ref{fig:simf}). As in Fig.~\ref{fig:simf}, reference and error are drawn only while the motor is enabled: during the fault the logged reference keeps the final waypoint while the arm is frozen.}
+\label{fig:hwf}
+\end{figure}
+
+\subsection{Discussion}
+Table~\ref{tab:targets} compares the final system with the targets. In simulation, with the identified model, friction and the coarse encoder, the design meets every target up to 0.75~Hz and the 2$\degr$ peak-error target also at 1~Hz. On the hardware the targets are met for the slow references (0.5~Hz sinusoid, return move of the quintic) and for the hold error and command, but the error roughly doubles for the faster references. Three effects explain the gap. First, static friction: the arm breaks loose only at 2.5--3~V while the model and the compensation use the kinetic value of 1.96~V, so the arm sticks briefly whenever the velocity crosses zero or becomes small. Second, gearbox backlash at reversals, visible as the 3--4$\degr$ turn-back at the bottom of the fast sinusoids. Third, the encoder resolution: one count is 0.4$\degr$, so the velocity estimate is coarse and the feedback gain cannot be raised further. The gravity parameter $mgl$ was estimated rather than measured, but it contributes at most 0.44~V and its error is absorbed by the integral term.
+
+Despite these effects, the comparison of the controllers is clear and agrees with the theory: PD control, which has no model of friction or gravity, stops 4--6$\degr$ short and has 4.7--6.7$\degr$ RMS error, while the computed-torque law reaches the target with four to six times less RMS error. The supervisory automaton behaved identically in simulation and on the hardware, and no unplanned fault occurred in any of the experiments. Further improvements would come from a stiction model in (\ref{eq:fric}) (a breakaway kick of about 2.7~V), a higher-resolution encoder on the output shaft, and a gearbox with less backlash.
+
+\begin{table}[t]
+\caption{Final system versus targets (degrees unless noted)}
+\label{tab:targets}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Requirement & Target & MS2 sim.$^a$ & Final sim. & Hardware\\
+\midrule
+Max $|e|$, quintic$^b$ & $\le2$ & 0.14 & 0.63--0.64 & 1.75--2.91\\
+RMS $e$, quintic$^b$ & $\le1$ & 0.05 & 0.33--0.35 & 0.72--1.74\\
+Max $|e|$, 0.5 / 1 Hz & $\le2$ & 0.36 / 0.81 & 0.62 / 1.91 & 1.83 / 4.58\\
+RMS $e$, 0.5 / 1 Hz & $\le1$ & 0.14 / 0.43 & 0.29 / 1.10 & 0.89 / 2.56\\
+Final hold error & $\le2$ & 0.06 & 0.4 & 0--0.4\\
+Peak command, $\le$1 Hz & $\le$8 V & 3.2 V & 3.7 V & 4.1 V\\
+\bottomrule
+\multicolumn{5}{@{}p{\columnwidth}@{}}{\scriptsize $^a$Milestone~2, FL + I with $\omega_n=12$ on the nominal plant (its Table IV; its peak-command limit was 9.6 V). $^b$Final simulation and hardware: FL, both directions; the sinusoids use FL + I.}\\
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+A computed-torque trajectory-tracking controller for a single-link arm was designed, simulated and implemented on a Raspberry Pi~4 without a co-processor. Identification showed that the real arm is light and that the gearbox friction dominates the gravity torque, so the Milestone~2 law was extended with friction compensation and a damping feedforward; the error dynamics remain linear and globally exponentially stable, with a double pole at $-16$~rad/s. The same C code, run against the identified model, meets the tracking targets up to 0.75~Hz in simulation (the peak-error target up to 1~Hz). On the hardware the controller holds its target to within one encoder count, tracks a 90$\degr$ move in 1~s with 0.7--1.7$\degr$ RMS error and a 0.5~Hz sinusoid with 0.9$\degr$, four to six times better than PD control in RMS error, and the five-state supervisor handled every transition and an injected fault exactly as in simulation. The remaining gap to the simulation is due to static friction, backlash and the 0.4$\degr$ encoder resolution.
+
+\FloatBarrier
+\begin{thebibliography}{9}
+\bibitem{ms2} Team 23, ``Controller design and closed-loop numerical simulation of a single-link arm (actuated pendulum) for trajectory tracking,'' MCTR903 Project Milestone 2 report, German Univ. in Cairo, 2026.
+\bibitem{slotine} J.-J. E. Slotine and W. Li, \emph{Applied Nonlinear Control}. Englewood Cliffs, NJ, USA: Prentice Hall, 1991.
+\bibitem{khalil} H. K. Khalil, \emph{Nonlinear Systems}, 3rd ed. Upper Saddle River, NJ, USA: Prentice Hall, 2002.
+\bibitem{spong} M. W. Spong, S. Hutchinson, and M. Vidyasagar, \emph{Robot Modeling and Control}. Hoboken, NJ, USA: Wiley, 2006.
+\bibitem{franklin} G. F. Franklin, J. D. Powell, and M. L. Workman, \emph{Digital Control of Dynamic Systems}, 3rd ed. Menlo Park, CA, USA: Addison-Wesley, 1998.
+\bibitem{olsson} H. Olsson, K. J. {\AA}str{\"o}m, C. Canudas de Wit, M. G{\"a}fvert, and P. Lischinsky, ``Friction models and friction compensation,'' \emph{Eur. J. Control}, vol. 4, no. 3, pp. 176--195, 1998.
+\bibitem{biagiotti} L. Biagiotti and C. Melchiorri, \emph{Trajectory Planning for Automatic Machines and Robots}. Berlin, Germany: Springer, 2008.
+\bibitem{rpi} Raspberry Pi Ltd., ``Raspberry Pi documentation: config.txt and device-tree overlays,'' 2025. [Online]. Available: https://www.raspberrypi.com/documentation/
+\end{thebibliography}
+
+\end{document}

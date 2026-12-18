@@ -1,0 +1,46 @@
+# ~1 minute show: growing "spiral" swings, a waypoint dance, a fast shiver and a
+# big finale to both sides. Put the arm hanging straight down before running.
+mode fli
+start
+wait Homing 2
+sleep 1
+# growing swings, each centred on hanging
+quintic -15 0.5
+wait Holding 4
+sine 15 0.7 3
+wait Holding 6
+quintic -35 0.6
+wait Holding 4
+sine 35 0.55 3
+wait Holding 8
+quintic -60 0.8
+wait Holding 4
+sine 60 0.45 2
+wait Holding 8
+quintic -90 1
+wait Holding 4
+sine 90 0.35 2
+wait Holding 8
+quintic 0 1
+wait Holding 4
+sleep 1
+# waypoint dance
+wp 0.7 45 -45 90 -90 30 -30 60 0
+wait Holding 10
+sleep 1
+# fast shiver
+sine 8 1.2 6
+wait Holding 8
+sleep 1
+# finale: big swing to both sides and home
+quintic 110 1.5
+wait Holding 4
+sleep 1
+quintic -110 2.5
+wait Holding 5
+sleep 1
+quintic 0 1.5
+wait Holding 4
+sleep 1
+stop
+quit

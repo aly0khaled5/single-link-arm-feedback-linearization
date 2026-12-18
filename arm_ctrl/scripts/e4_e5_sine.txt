@@ -1,0 +1,17 @@
+# E4 / E5: 0-90 deg sinusoids (A = 45 deg) from 0.25 to 1.5 Hz with FL + integral
+mode fli
+start
+sine 45 0.25 2
+wait Holding 15
+sine 45 0.5 4
+wait Holding 15
+sine 45 0.75 4
+wait Holding 15
+sine 45 1.0 5
+wait Holding 15
+sine 45 1.25 5
+wait Holding 15
+sine 45 1.5 6
+wait Holding 15
+stop
+quit

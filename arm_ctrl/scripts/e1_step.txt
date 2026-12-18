@@ -1,0 +1,20 @@
+# E1: open-loop steps for system identification (fit with tools/identify.py).
+# Put the arm hanging straight down by hand before running: the first 'start' sets zero.
+# Steps are short because this gearbox breaks loose at ~2.5-3 V and then runs fast.
+start
+sleep 2
+step 3.0 0.4
+sleep 1.2
+start
+sleep 0.3
+step -3.0 0.4
+sleep 1.2
+start
+sleep 0.3
+step 4.0 0.3
+sleep 1.2
+start
+sleep 0.3
+step -4.0 0.3
+sleep 1.2
+quit

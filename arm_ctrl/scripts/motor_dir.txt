@@ -1,0 +1,9 @@
+# motor direction check (12 V on, arm hanging still). Positive volts must give a positive angle.
+start
+sleep 1.5
+step 0.8 0.5
+sleep 0.4
+status
+sleep 1.5
+status
+quit

@@ -1,0 +1,13 @@
+# Sanity check: move to the other side (-90 deg) and back with the FL controller.
+# Put the arm hanging straight down before running.
+mode fli
+start
+wait Homing 2
+quintic -90 1
+wait Holding 6
+sleep 1
+quintic 0 1
+wait Holding 6
+sleep 1
+stop
+quit

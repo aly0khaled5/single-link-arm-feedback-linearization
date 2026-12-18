@@ -1,0 +1,10 @@
+# Hardware-sheet example: hanging -> 90 deg -> hanging, 1 s per segment.
+# Run:  sudo ./armctl < scripts/demo.txt     (or ./armctl --sim < scripts/demo.txt)
+mode fli
+start
+wait Homing 2
+demo
+wait Holding 10
+sleep 1
+stop
+quit

@@ -1,0 +1,36 @@
+E1 identification: 4 steps, fit RMS 1.75 deg
+SIM quintic up fl: RMS 0.33 max 0.63 peak u 3.16 final |e| 0.40
+SIM quintic down fl: RMS 0.35 max 0.64 peak u 2.57 final |e| 0.40
+SIM quintic up flnoff: RMS 0.86 max 1.50 peak u 3.22 final |e| 0.40
+SIM quintic down flnoff: RMS 0.92 max 1.61 peak u 2.60 final |e| 0.40
+SIM quintic up pd: RMS 5.95 max 8.21 peak u 3.49 final |e| 4.00
+SIM quintic down pd: RMS 4.58 max 6.46 peak u 2.87 final |e| 2.80
+HW quintic up fl: RMS 1.74 max 2.91 peak u 3.58 final |e| 0.40
+HW quintic down fl: RMS 0.72 max 1.75 peak u 2.99 final |e| 0.00
+HW quintic up flnoff: RMS 1.30 max 2.77 peak u 3.59 final |e| 0.00
+HW quintic down flnoff: RMS 1.66 max 3.13 peak u 3.07 final |e| 1.60
+HW quintic up pd: RMS 6.68 max 9.07 peak u 3.95 final |e| 6.00
+HW quintic down pd: RMS 4.67 max 7.00 peak u 3.11 final |e| 4.00
+SIM sine 0.25 Hz: RMS 0.17 max 0.40 peak u 2.84
+SIM sine 0.5 Hz: RMS 0.29 max 0.62 peak u 2.98
+SIM sine 0.75 Hz: RMS 0.59 max 1.15 peak u 3.29
+SIM sine 1.0 Hz: RMS 1.10 max 1.91 peak u 3.68
+SIM sine 1.25 Hz: RMS 1.48 max 2.39 peak u 4.25
+SIM sine 1.5 Hz: RMS 1.85 max 3.05 peak u 5.12
+HW sine 0.25 Hz: RMS 0.95 max 4.47 peak u 3.20
+HW sine 0.5 Hz: RMS 0.89 max 1.83 peak u 3.46
+HW sine 0.75 Hz: RMS 1.87 max 3.50 peak u 3.84
+HW sine 1.0 Hz: RMS 2.56 max 4.58 peak u 4.11
+HW sine 1.25 Hz: RMS 2.86 max 5.41 peak u 4.51
+HW sine 1.5 Hz: RMS 2.82 max 4.43 peak u 5.44
+SIM E7 segment 0: t=0.51-3.81 RMS 0.19 max 0.50 peak u 2.89
+SIM E7 segment 1: t=4.62-6.14 RMS 0.19 max 0.40 peak u 3.00
+SIM E7 segment 2: t=7.76-10.06 RMS 0.22 max 0.40 peak u 2.26
+SIM E7 transitions: 0.01s Idle->Homing; 0.51s Homing->Tracking; 3.81s Tracking->Holding; 4.62s Holding->Tracking; 6.14s Tracking->Fault; 7.14s Fault->Idle; 7.15s Idle->Homing; 7.76s Homing->Tracking; 10.06s Tracking->Holding; 10.07s Holding->Idle
+HW E7 segment 0: t=0.51-3.96 RMS 1.42 max 3.80 peak u 3.18
+HW E7 segment 1: t=4.77-6.28 RMS 0.81 max 2.15 peak u 3.44
+HW E7 segment 2: t=7.90-10.25 RMS 1.58 max 4.80 peak u 3.04
+HW E7 transitions: 0.01s Idle->Homing; 0.51s Homing->Tracking; 3.96s Tracking->Holding; 4.77s Holding->Tracking; 6.28s Tracking->Fault; 7.29s Fault->Idle; 7.29s Idle->Homing; 7.90s Homing->Tracking; 10.25s Tracking->Holding; 10.25s Holding->Idle
+hold test: 10.0 s in Holding, max |e| 0.00, mean |u| 0.15, final |u| 0.15
+show run: 52.8 s, 14 trajectories, max |e| range 1.38-4.20, peak u 4.05, fault=False
+first demo segment: RMS 0.53 max 1.21 peak u 3.35

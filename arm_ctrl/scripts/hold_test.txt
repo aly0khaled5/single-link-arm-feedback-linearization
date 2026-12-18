@@ -1,0 +1,11 @@
+# Holding test: demo move (0 -> 90 -> 0), then hold at 0 for 10 s.
+# Put the arm hanging straight down before running.
+mode fli
+start
+wait Homing 2
+demo
+wait Holding 10
+sleep 10
+status
+stop
+quit

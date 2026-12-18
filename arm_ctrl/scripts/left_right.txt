@@ -1,0 +1,16 @@
+# Both sides: hanging -> +90 deg -> -90 deg -> hanging, FL controller with integral.
+# Put the arm hanging straight down before running.
+mode fli
+start
+wait Homing 2
+quintic 90 1
+wait Holding 6
+sleep 1
+quintic -90 2
+wait Holding 6
+sleep 1
+quintic 0 1
+wait Holding 6
+sleep 1
+stop
+quit

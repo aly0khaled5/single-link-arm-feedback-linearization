@@ -1,0 +1,14 @@
+# E7: the report's Fig. 7 sequence - waypoints, Holding, a second trajectory,
+# an injected fault, and reset.
+mode fli
+start
+wp 1.5 90 45
+wait Holding 10
+sleep 0.8
+wp 1.5 120 60
+sleep 1.5
+fault
+sleep 1
+reset
+wait Idle 2
+quit
